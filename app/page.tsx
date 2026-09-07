@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { overlaps } from "./geometry.mjs";
+import FurnitureCatalogue from "./catalogue";
 
 type FurnitureTemplate = {
   id: string;
@@ -10,6 +11,8 @@ type FurnitureTemplate = {
   width: number;
   depth: number;
   color: string;
+  source?: string;
+  dimensionBasis?: string;
 };
 
 type FurnitureItem = FurnitureTemplate & {
@@ -686,11 +689,12 @@ export default function Home() {
             </form>
           )}
 
+          <FurnitureCatalogue collection={templates} onAdd={piece => setTemplates(current => current.some(t => t.id === piece.id) ? current : [...current, piece])} />
           <div className="template-list">
             {templates.map((template) => (
               <article className="template-card" key={template.id}>
                 <span className="swatch" style={{ background: template.color }} />
-                <div><strong>{template.label}</strong><small>{mm(template.width)} × {mm(template.depth)}</small></div>
+                <div><strong>{template.label}</strong><small>{mm(template.width)} × {mm(template.depth)}</small>{template.dimensionBasis && <small>{template.dimensionBasis}</small>}{template.source && <a className="template-source" href={template.source} target="_blank" rel="noreferrer">Original specification ↗</a>}</div>
                 <button aria-label={`Add ${template.label}`} onClick={() => addItem(template)}>Add</button>
               </article>
             ))}
