@@ -40,3 +40,18 @@ yarn-error.log*
 /work/
 .gstack/
 *.tsbuildinfo
+
+# Additional safeguards from the GitHub source recovery
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+credentials.json
+token.json
+service-account.json
+.netlify/
+coverage/
+.venv/
+venv/
+__pycache__/
