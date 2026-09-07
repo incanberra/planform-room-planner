@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { overlaps } from "./geometry.mjs";
 
 type FurnitureTemplate = {
   id: string;
@@ -16,6 +17,7 @@ type FurnitureItem = FurnitureTemplate & {
   x: number;
   y: number;
   rotation: number;
+  clearance?: number;
 };
 
 type SavedLayout = {
@@ -25,9 +27,11 @@ type SavedLayout = {
   planWidth: number;
   calibrationLocked: boolean;
   items: FurnitureItem[];
+  measurements?: Measurement[];
 };
 
 type NormalizedPoint = { x: number; y: number };
+type Measurement = { id: string; label: string; points: [NormalizedPoint, NormalizedPoint]; inPdf: boolean };
 
 const PLAN_RATIO = 466 / 525;
 // The supplied drawing resolves to ~39.3 mm per source pixel from its printed dimensions.
@@ -103,6 +107,13 @@ export default function Home() {
   const [calibrationDistance, setCalibrationDistance] = useState("2000");
   const [isMeasuring, setIsMeasuring] = useState(false);
   const [measurementPoints, setMeasurementPoints] = useState<NormalizedPoint[]>([]);
+  const [measurements, setMeasurements] = useState<Measurement[]>([]);
+  const [measurementLabel, setMeasurementLabel] = useState("");
+  const [endpointEdit, setEndpointEdit] = useState<{id:string; index:0|1} | null>(null);
+  const [showClearances, setShowClearances] = useState(true);
+  const [historyAvailability, setHistoryAvailability] = useState({undo:false,redo:false});
+  const history = useRef<{past:string[]; future:string[]; current:string; scope:string}>({past:[],future:[],current:"",scope:""});
+  const restoringHistory = useRef(false);
   const [zoom, setZoom] = useState(1);
   const [snap, setSnap] = useState(50);
   const [showGrid, setShowGrid] = useState(true);
@@ -122,6 +133,48 @@ export default function Home() {
     ? Math.hypot(measurementPoints[1].x - measurementPoints[0].x, measurementPoints[1].y - measurementPoints[0].y) * planWidth
     : null;
 
+  const historySnapshot = JSON.stringify({items, measurements, planWidth, calibrationLocked, projectName, templates});
+  useEffect(() => {
+    if (!hydrated || drag) return;
+    const h = history.current;
+    if (h.scope !== activeLayoutId || !h.current) {
+      h.past = []; h.future = []; h.scope = activeLayoutId; h.current = historySnapshot;
+    } else if (restoringHistory.current) {
+      restoringHistory.current = false; h.current = historySnapshot;
+    } else if (h.current !== historySnapshot) {
+      h.past = [...h.past.slice(-99), h.current]; h.future = []; h.current = historySnapshot;
+    } else return;
+    setHistoryAvailability({undo:h.past.length > 0, redo:h.future.length > 0});
+  }, [historySnapshot, activeLayoutId, hydrated, drag]);
+
+  const travelHistory = useCallback((redo = false) => {
+    const h = history.current;
+    const source = redo ? h.future : h.past;
+    const snapshot = source.pop();
+    if (!snapshot) return;
+    (redo ? h.past : h.future).push(h.current);
+    h.current = snapshot;
+    restoringHistory.current = true;
+    const state = JSON.parse(snapshot);
+    setItems(state.items); setMeasurements(state.measurements);
+    setTemplates(state.templates); setPlanWidth(state.planWidth);
+    setPlanWidthDraft(String(state.planWidth)); setCalibrationLocked(state.calibrationLocked);
+    setProjectName(state.projectName); setSelectedId(null); setEndpointEdit(null);
+    setMeasurementPoints([]); setHistoryAvailability({undo:h.past.length > 0, redo:h.future.length > 0});
+  }, []);
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.target as HTMLElement).matches("input, textarea, select, [contenteditable=true]")) return;
+      if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) {
+        event.preventDefault(); if (!drag) travelHistory(event.shiftKey || event.key.toLowerCase() === "y");
+      }
+      if (event.key === "Escape") { setEndpointEdit(null); setIsMeasuring(false); setMeasurementPoints([]); }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [travelHistory, drag]);
+
   useEffect(() => {
     queueMicrotask(() => {
       try {
@@ -140,6 +193,7 @@ export default function Home() {
           setLayouts(savedLayouts);
           setActiveLayoutId(nextActiveId);
           setItems(active.items);
+          setMeasurements(active.measurements ?? []);
           setProjectName(active.name);
           setPlanWidth(active.planWidth);
           setPlanWidthDraft(String(Math.round(active.planWidth)));
@@ -178,7 +232,7 @@ export default function Home() {
     if (!hydrated) return;
     const timer = window.setTimeout(() => {
       setLayouts((current) => {
-        const snapshot: SavedLayout = { id: activeLayoutId, name: projectName, updatedAt: now(), planWidth, calibrationLocked, items };
+        const snapshot: SavedLayout = { id: activeLayoutId, name: projectName, updatedAt: now(), planWidth, calibrationLocked, items, measurements };
         const next = current.some((layout) => layout.id === activeLayoutId)
           ? current.map((layout) => layout.id === activeLayoutId ? snapshot : layout)
           : [...current, snapshot];
@@ -188,11 +242,11 @@ export default function Home() {
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [templates, items, projectName, planWidth, calibrationLocked, activeLayoutId, hydrated]);
+  }, [templates, items, measurements, projectName, planWidth, calibrationLocked, activeLayoutId, hydrated]);
 
   const saveNow = () => {
     setLayouts((current) => {
-      const snapshot: SavedLayout = { id: activeLayoutId, name: projectName, updatedAt: now(), planWidth, calibrationLocked, items };
+      const snapshot: SavedLayout = { id: activeLayoutId, name: projectName, updatedAt: now(), planWidth, calibrationLocked, items, measurements };
       const next = current.some((layout) => layout.id === activeLayoutId)
         ? current.map((layout) => layout.id === activeLayoutId ? snapshot : layout)
         : [...current, snapshot];
@@ -219,6 +273,7 @@ export default function Home() {
   };
 
   const startCalibration = () => {
+    setEndpointEdit(null);
     setIsMeasuring(false);
     setMeasurementPoints([]);
     setIsCalibrating(true);
@@ -232,6 +287,7 @@ export default function Home() {
   };
 
   const toggleMeasurement = () => {
+    setEndpointEdit(null);
     if (isMeasuring) {
       setIsMeasuring(false);
       setMeasurementPoints([]);
@@ -260,6 +316,7 @@ export default function Home() {
     planWidth,
     calibrationLocked,
     items,
+    measurements,
   });
 
   const layoutsWithCurrentSaved = () => {
@@ -274,6 +331,8 @@ export default function Home() {
     setActiveLayoutId(layout.id);
     setProjectName(layout.name);
     setItems(removeRetiredItems(layout.items));
+    setMeasurements(layout.measurements ?? []);
+    setEndpointEdit(null);
     setPlanWidth(layout.planWidth);
     setPlanWidthDraft(String(Math.round(layout.planWidth)));
     setCalibrationLocked(layout.calibrationLocked ?? false);
@@ -413,7 +472,7 @@ export default function Home() {
   };
 
   const handleCanvasPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
-    if (!isCalibrating && !isMeasuring) {
+    if (!isCalibrating && !isMeasuring && !endpointEdit) {
       setSelectedId(null);
       return;
     }
@@ -422,12 +481,17 @@ export default function Home() {
       x: clamp(point.x / planWidth, 0, 1),
       y: clamp(point.y / planWidth, 0, PLAN_RATIO),
     };
+    if (endpointEdit) {
+      setMeasurements(current => current.map(m => m.id === endpointEdit.id ? {...m, points: m.points.map((p,i) => i === endpointEdit.index ? normalized : p) as Measurement["points"]} : m));
+      setEndpointEdit(null);
+      return;
+    }
     if (isCalibrating) setCalibrationPoints((current) => current.length >= 2 ? [normalized] : [...current, normalized]);
     if (isMeasuring) setMeasurementPoints((current) => current.length >= 2 ? [normalized] : [...current, normalized]);
   };
 
   const beginDrag = (event: React.PointerEvent<SVGGElement>, item: FurnitureItem) => {
-    if (isCalibrating || isMeasuring) return;
+    if (isCalibrating || isMeasuring || endpointEdit) return;
     event.stopPropagation();
     const point = pointFromEvent(event);
     setSelectedId(item.instanceId);
@@ -456,13 +520,21 @@ export default function Home() {
   const collidingIds = useMemo(() => {
     const ids = new Set<string>();
     for (let i = 0; i < items.length; i += 1) {
-      const a = rotatedBounds(items[i]);
       for (let j = i + 1; j < items.length; j += 1) {
-        const b = rotatedBounds(items[j]);
-        if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) {
+        if (overlaps(items[i], items[j])) {
           ids.add(items[i].instanceId);
           ids.add(items[j].instanceId);
         }
+      }
+    }
+    return ids;
+  }, [items]);
+
+  const clearanceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const a of items) for (const b of items) {
+      if (a.instanceId !== b.instanceId && (a.clearance ?? 0) > 0 && !overlaps(a,b) && overlaps(a,b,a.clearance ?? 0)) {
+        ids.add(a.instanceId); ids.add(b.instanceId);
       }
     }
     return ids;
@@ -548,6 +620,16 @@ export default function Home() {
     });
 
     const scaleBarY = drawingY + drawingHeight - 6;
+    measurements.filter(m => m.inPdf).forEach(m => {
+      const [a,b] = m.points;
+      const ax = drawingX + a.x * planWidth * scale, ay = drawingY + a.y * planWidth * scale;
+      const bx = drawingX + b.x * planWidth * scale, by = drawingY + b.y * planWidth * scale;
+      doc.setDrawColor("#31566f"); doc.setTextColor("#31566f"); doc.setLineWidth(0.4);
+      doc.line(ax,ay,bx,by); doc.circle(ax,ay,0.8); doc.circle(bx,by,0.8);
+      doc.setFontSize(7);
+      const label = m.label + ": " + mm(Math.hypot(b.x-a.x,b.y-a.y)*planWidth);
+      doc.text(doc.splitTextToSize(label, 65), (ax+bx)/2, (ay+by)/2-2, {align:"center"});
+    });
     const scaleBarMm = 2000 * scale;
     doc.setDrawColor("#252725");
     doc.setLineWidth(0.5);
@@ -574,6 +656,8 @@ export default function Home() {
           <small><span className="status-dot" />{saveState}</small>
         </label>
         <div className="top-actions">
+          <button className="button subtle" disabled={drag !== null || !historyAvailability.undo} onClick={() => travelHistory()} title="Undo (Ctrl/Cmd Z)">Undo</button>
+          <button className="button subtle" disabled={drag !== null || !historyAvailability.redo} onClick={() => travelHistory(true)} title="Redo (Ctrl/Cmd Shift Z)">Redo</button>
           <button className="button subtle" onClick={saveNow}>Save</button>
           <button className="button primary" onClick={exportPdf}><span>↓</span> Export PDF</button>
         </div>
@@ -658,9 +742,30 @@ export default function Home() {
               <div className="measurement-card" role="status">
                 <strong>{measurementPoints.length < 2 ? `Click ${measurementPoints.length === 0 ? "the start" : "the end"} point` : mm(measurementDistance ?? 0)}</strong>
                 <p>{measurementPoints.length < 2 ? "Choose any two points on the scaled plan." : "Point-to-point distance. Click elsewhere to start another measurement."}</p>
-                {measurementPoints.length === 2 && <button type="button" onClick={() => setMeasurementPoints([])}>Measure another distance</button>}
+                {measurementPoints.length === 2 && <>
+                  <label className="full-field">Measurement label<input maxLength={60} value={measurementLabel} onChange={e => setMeasurementLabel(e.target.value)} placeholder="e.g. Walkway" /></label>
+                  <button type="button" onClick={() => {
+                    setMeasurements(current => [...current, {id:uid(), label:measurementLabel.trim() || "Distance", points:[measurementPoints[0],measurementPoints[1]], inPdf:true}]);
+                    setMeasurementPoints([]); setMeasurementLabel("");
+                  }}>Save measurement</button>
+                  <button type="button" onClick={() => setMeasurementPoints([])}>Measure another distance</button>
+                </>}
               </div>
             )}
+            <div className="saved-measurements">
+              <h3>Saved measurements</h3>
+              {!measurements.length && <p>Save a distance to label it and include it in your PDF.</p>}
+              {endpointEdit && <p role="status">Click the new endpoint on the plan. Escape cancels.</p>}
+              {measurements.map(m => <div className="measurement-card" key={m.id}>
+                <label className="full-field">Label<input maxLength={60} value={m.label} onChange={e => setMeasurements(current => current.map(v => v.id === m.id ? {...v,label:e.target.value} : v))} /></label>
+                <strong>{mm(Math.hypot(m.points[1].x-m.points[0].x,m.points[1].y-m.points[0].y)*planWidth)}</strong>
+                <label className="toggle"><input type="checkbox" checked={m.inPdf} onChange={e => setMeasurements(current => current.map(v => v.id === m.id ? {...v,inPdf:e.target.checked} : v))} /><span />Include in PDF</label>
+                <div className="layout-actions">{([0,1] as const).map(index => <button key={index} onClick={() => {cancelCalibration(); setIsMeasuring(false); setMeasurementPoints([]); setEndpointEdit({id:m.id,index});}}>Move {index === 0 ? "start" : "end"}</button>)}</div>
+                <button onClick={() => {setMeasurements(current => current.filter(v => v.id !== m.id)); setEndpointEdit(null);}}>Delete measurement</button>
+              </div>)}
+            </div>
+            <label className="toggle"><input type="checkbox" checked={showClearances} onChange={e => setShowClearances(e.target.checked)} /><span />Show clearance zones</label>
+            <p>Clearances check other furniture. Walls and doors in the source image are not detected.</p>
             <p>Changing the scale keeps every placed item in the same relative position. The supplied drawing starts at approximately 39.3 mm per source pixel.</p>
             <label className="toggle"><input type="checkbox" checked={showPlan} onChange={(event) => setShowPlan(event.target.checked)} /><span /> Show original plan</label>
             <label className="toggle"><input type="checkbox" checked={showGrid} onChange={(event) => setShowGrid(event.target.checked)} /><span /> Show grid</label>
@@ -688,7 +793,7 @@ export default function Home() {
                 onPointerDown={handleCanvasPointerDown}
                 role="group"
                 aria-label={isCalibrating ? "Plan calibration surface. Choose two reference points." : isMeasuring ? "Plan measuring surface. Choose a start and end point." : "Scaled floor plan with movable furniture"}
-                className={isCalibrating || isMeasuring ? "point-tool-active" : ""}
+                className={isCalibrating || isMeasuring || endpointEdit ? "point-tool-active" : ""}
               >
                 <defs>
                   <pattern id="minorGrid" width="100" height="100" patternUnits="userSpaceOnUse"><path d="M 100 0 L 0 0 0 100" fill="none" stroke="#727a711a" strokeWidth="8" /></pattern>
@@ -697,6 +802,10 @@ export default function Home() {
                 <rect width={planWidth} height={planHeight} fill="#faf9f5" />
                 {showPlan && <image href="/floor-plan.png" width={planWidth} height={planHeight} opacity="0.82" />}
                 {showGrid && <rect width={planWidth} height={planHeight} fill="url(#majorGrid)" />}
+                {showClearances && items.filter(item => (item.clearance ?? 0) > 0).map(item => <rect key={item.instanceId} className={clearanceIds.has(item.instanceId) ? "clearance-zone warning" : "clearance-zone"} pointerEvents="none"
+                  transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}
+                  x={-item.width/2-(item.clearance ?? 0)} y={-item.depth/2-(item.clearance ?? 0)}
+                  width={item.width+2*(item.clearance ?? 0)} height={item.depth+2*(item.clearance ?? 0)} />)}
                 {calibrationPoints.length > 0 && (
                   <g className="calibration-overlay" pointerEvents="none">
                     {calibrationPoints.length === 2 && <line x1={calibrationPoints[0].x * planWidth} y1={calibrationPoints[0].y * planWidth} x2={calibrationPoints[1].x * planWidth} y2={calibrationPoints[1].y * planWidth} />}
@@ -726,7 +835,7 @@ export default function Home() {
                       transform={`translate(${item.x} ${item.y}) rotate(${item.rotation})`}
                       className={`furniture ${isSelected ? "selected" : ""} ${collides ? "colliding" : ""}`}
                       onPointerDown={(event) => beginDrag(event, item)}
-                      pointerEvents={isCalibrating || isMeasuring ? "none" : "auto"}
+                      pointerEvents={isCalibrating || isMeasuring || endpointEdit ? "none" : "auto"}
                       role="button"
                       tabIndex={0}
                       aria-label={`${item.label}, ${Math.round(item.width)} by ${Math.round(item.depth)} millimetres, at ${Math.round(item.x)}, ${Math.round(item.y)}`}
@@ -745,6 +854,11 @@ export default function Home() {
                     </g>
                   );
                 })}
+                {measurements.map(m => <g key={m.id} className="saved-measurement" pointerEvents="none">
+                  <line x1={m.points[0].x*planWidth} y1={m.points[0].y*planWidth} x2={m.points[1].x*planWidth} y2={m.points[1].y*planWidth} />
+                  {m.points.map((p,i) => <circle key={i} cx={p.x*planWidth} cy={p.y*planWidth} r={planWidth*0.004} />)}
+                  <text x={(m.points[0].x+m.points[1].x)*planWidth/2} y={(m.points[0].y+m.points[1].y)*planWidth/2-160} textAnchor="middle">{m.label}: {mm(Math.hypot(m.points[1].x-m.points[0].x,m.points[1].y-m.points[0].y)*planWidth)}</text>
+                </g>)}
               </svg>
             </div>
           </div>
@@ -759,7 +873,10 @@ export default function Home() {
                 <span className="selected-swatch" style={{ background: selected.color }} />
               </div>
               {collidingIds.has(selected.instanceId) && <div className="collision-alert"><strong>Overlap detected</strong><span>Move this item until the outline clears.</span></div>}
+              {!collidingIds.has(selected.instanceId) && clearanceIds.has(selected.instanceId) && <div className="clearance-alert" role="status"><strong>Clearance obstructed</strong><p>Furniture enters a reserved clearance zone. Increase the gap or adjust the clearance.</p></div>}
               <div className="inspector-form">
+                <label className="full-field">Clearance around this piece (mm)<input type="number" min="0" max="3000" step="50" value={selected.clearance ?? 0} onChange={e => updateSelected({clearance:clamp(Number(e.target.value)||0,0,3000)})} /></label>
+                <div className="layout-actions"><button onClick={() => updateSelected({clearance:0})}>Off</button><button onClick={() => updateSelected({clearance:600})}>600 mm</button><button onClick={() => updateSelected({clearance:900})}>900 mm</button><button onClick={() => updateSelected({clearance:1200})}>1,200 mm</button></div>
                 <label className="full-field">Label<input value={selected.label} onChange={(event) => updateSelected({ label: event.target.value })} /></label>
                 <div className="field-row">
                   <label>Width (mm)<input type="number" min="50" step="10" value={selected.width} onChange={(event) => updateSelected({ width: Number(event.target.value) })} /></label>

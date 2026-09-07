@@ -34,6 +34,16 @@ button, .furniture { touch-action: none; }
 .project-title small { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
 .status-dot, .live-dot { width: 6px; height: 6px; border-radius: 50%; background: #68a081; display: inline-block; }
 .top-actions { justify-self: end; display: flex; gap: 9px; }
+.topbar { grid-template-columns: 240px 1fr auto; }
+button:disabled { opacity: .4; cursor: default; transform: none !important; }
+.clearance-zone { fill: #315d4d14; stroke: #315d4d; stroke-width: 22; stroke-dasharray: 100 65; }
+.clearance-zone.warning { fill: #d6942524; stroke: #a06a10; }
+.clearance-alert { background: #fff3d9; color: #795017; padding: 12px; border-radius: 8px; margin-bottom: 14px; }
+.saved-measurement line { stroke: #31566f; stroke-width: 35; }
+.saved-measurement circle { fill: white; stroke: #31566f; stroke-width: 30; }
+.saved-measurement text { fill: #183d57; stroke: white; stroke-width: 55; paint-order: stroke; font-size: 180px; font-weight: 700; }
+.saved-measurements h3 { font-size: 14px; margin-bottom: 6px; }
+.measurement-card input { margin-bottom: 8px; }
 .button { min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 9px 14px; font-weight: 650; cursor: pointer; transition: .18s ease; }
 .button:hover { transform: translateY(-1px); box-shadow: 0 4px 12px #2d362d18; }
 .button.primary { background: var(--green); border-color: var(--green); color: #fff; }
