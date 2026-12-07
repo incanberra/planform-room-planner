@@ -29,6 +29,13 @@ test("server-renders the Planform workspace and requested furniture", async () =
   assert.match(html, /Measure point to point/);
   assert.match(html, /Saved layouts/);
   assert.match(html, /Export backup/);
+  assert.match(html, /IKEA LOHALS rug/);
+  assert.match(html, /80 × 150/);
+  assert.match(html, /133 × 195/);
+  assert.match(html, /160 × 230/);
+  assert.match(html, /200 × 300/);
+  assert.match(html, /Show dining chairs/);
+  assert.match(html, />Chairs</);
   assert.doesNotMatch(html, /3-seat sofa|Armchair|Queen bed/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
 });
@@ -48,6 +55,9 @@ test("keeps calibration, rescaling, persistence, and accessibility in the produc
   assert.match(page, /measurementDistance/);
   assert.match(page, /Math\.hypot\(measurementPoints\[1\]\.x - measurementPoints\[0\]\.x, measurementPoints\[1\]\.y - measurementPoints\[0\]\.y\) \* planWidth/);
   assert.match(page, /className="measurement-overlay"/);
+  assert.match(page, /className="floor-layer"/);
+  assert.match(page, /isFloorLayer/);
+  assert.match(page, /computeDiningChairs/);
   assert.match(page, /removeRetiredItems/);
   assert.doesNotMatch(page, /id: "(?:sofa-3|armchair|queen)"/);
   assert.match(page, /role="button"/);
